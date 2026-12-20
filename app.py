@@ -12,7 +12,7 @@ import streamlit as st
 from models import DetectionError, detect_food
 from prompts import BENGALI
 from schools import OTHER_SCHOOL_OPTION, SCHOOL_PLACEHOLDER, SCHOOLS
-from scoring import EXTRA_GROUP, GROUPS, GROUP_WEIGHTS, PORTIONS, build_review_rows, compute_score
+from scoring import DISH_TARGET, GROUPS, PRESENCE_POINTS, VARIETY_POINTS, build_review_rows, compute_plate_score
 from utils import InvalidImageError, draw_boxes, load_image
 
 APP_HEADING = "AI-Based Food Quality Assessment for the Mid-Day Meal Scheme"
@@ -286,24 +286,27 @@ def _render_food_table(rows: list[dict[str, str]]) -> str:
     )
 
 
-def _render_breakdown_table(breakdown: list[dict]) -> str:
-    """Build the per-food-group points table shown beside the plate score."""
+def _render_breakdown_table(params: list[dict]) -> str:
+    """Per-parameter table: what was found, weight, 0-100 score and weighted points."""
+    def cell(value, fmt):
+        return "—" if value is None else fmt.format(value)
+
     body_rows = "\n".join(
         (
             "<tr>"
-            f'<td class="food-en">{html.escape(row["group"])}</td>'
-            f'<td class="num-cell">{row["weight"]}</td>'
-            f'<td class="food-bn">{html.escape(row["found"])}</td>'
-            f'<td>{html.escape(row["portion"])}</td>'
-            f'<td class="num-cell">{row["points"]:g}</td>'
+            f'<td class="food-en">{html.escape(p["code"])} {html.escape(p["name"])}</td>'
+            f'<td class="food-bn">{html.escape(p["found"])}</td>'
+            f'<td class="num-cell">{cell(p["weight"], "{:.2f}")}</td>'
+            f'<td class="num-cell">{cell(p["score"], "{:g}")}</td>'
+            f'<td class="num-cell">{cell(p["weighted"], "{:g}")}</td>'
             "</tr>"
         )
-        for row in breakdown
+        for p in params
     )
     return (
         '<div class="food-table-card">'
         '<table class="food-table">'
-        "<thead><tr><th>Group</th><th>Weight</th><th>Found</th><th>Portion</th><th>Points</th></tr></thead>"
+        "<thead><tr><th>Parameter</th><th>Found on plate</th><th>Weight</th><th>Score (0–100)</th><th>Weighted</th></tr></thead>"
         f"<tbody>{body_rows}</tbody>"
         "</table>"
         "</div>"
@@ -317,7 +320,8 @@ def _render_score_section(detections: list[dict]) -> None:
         unsafe_allow_html=True,
     )
     st.caption(
-        "Check each item. Change its food group or portion, or untick Include, and the score updates."
+        "Check each item. Change its food group, or untick Include for anything that is not really on the plate, "
+        "and the score updates."
     )
 
     review_rows = build_review_rows(detections)
@@ -331,12 +335,16 @@ def _render_score_section(detections: list[dict]) -> None:
             "Include": st.column_config.CheckboxColumn("Include"),
             "Food Item": st.column_config.TextColumn("Food Item"),
             "Group": st.column_config.SelectboxColumn("Group", options=list(GROUPS), required=True),
-            "Portion": st.column_config.SelectboxColumn("Portion", options=list(PORTIONS), required=True),
         },
     )
+    extra_scheduled = st.checkbox(
+        "Today's menu schedules an extra item (fruit, sweet or other approved food)",
+        key="extra_scheduled",
+        help="Leave unticked on days with no extra. Then a plate without an extra is not penalised.",
+    )
 
-    result = compute_score(list(edited_rows))
-    score_col, table_col = st.columns([1.0, 2.2], gap="large")
+    result = compute_plate_score(list(edited_rows), extra_scheduled)
+    score_col, table_col = st.columns([1.0, 2.6], gap="large")
     with score_col:
         st.markdown(
             '<div class="score-card">'
@@ -347,17 +355,31 @@ def _render_score_section(detections: list[dict]) -> None:
             unsafe_allow_html=True,
         )
     with table_col:
-        st.markdown(_render_breakdown_table(result["breakdown"]), unsafe_allow_html=True)
+        st.markdown(_render_breakdown_table(result["params"]), unsafe_allow_html=True)
 
-    weights_text = ", ".join(f"{group} {weight}" for group, weight in GROUP_WEIGHTS.items())
+    ahp = result["ahp"]
+    weight_note = (
+        "Weights are equal (0.25 each) until the AHP pairwise judgments are entered in <code>ahp.py</code>. "
+        if ahp["placeholder"]
+        else f"Weights from AHP (consistency ratio {ahp['cr']:.3f}"
+        + ("" if ahp["consistent"] else ", above 0.10: revise the judgments")
+        + "). "
+    )
+    renorm_note = (
+        "No extra is scheduled, so P4 is not applicable and the other weights are scaled to sum to 1. "
+        if result["renormalised"]
+        else ""
+    )
     st.markdown(
         '<div class="score-note">'
-        f"Score = sum of (group weight × portion factor). Weights: {weights_text}. "
-        "Full = 1.0, Partial = 0.5, missing = 0. "
-        f"{html.escape(EXTRA_GROUP)} items (chutney, papad, fruit, sweets) carry no weight. "
+        "<strong>Score = w1·P1 + w2·P2 + w3·P3 + w4·P4</strong> (each P is 0–100, weights sum to 1). "
+        f"P1 Food Diversity: different dishes on the plate ÷ {DISH_TARGET}, capped at 100%. "
+        f"P2 Protein Sources and P3 Vegetables: {PRESENCE_POINTS} if one is seen, {PRESENCE_POINTS + VARIETY_POINTS} if two or more different ones. "
+        "P4 Extra Items: 100 if an extra is seen, 0 only if the menu scheduled one and it is missing. "
+        f"{weight_note}{renorm_note}"
         "Grades: 85+ Good, 60–84 Needs improvement, below 60 Poor. "
-        "The score checks what is on the plate, not nutrient values or food safety. "
-        "AI detections and portions must be confirmed by a person."
+        "This rates the variety and composition of the food visible in the photo. It does not measure portion, weight, "
+        "calories or protein adequacy, and it does not check food safety. AI detections must be confirmed by a person."
         "</div>",
         unsafe_allow_html=True,
     )
