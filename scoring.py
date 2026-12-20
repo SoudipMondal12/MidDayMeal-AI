@@ -1,29 +1,45 @@
-"""Plate score: food-group weights x portion rating (0-100).
+"""Plate score from four visible-food parameters, combined with AHP weights.
 
-Each core food group (Staple, Pulse, Vegetable, Protein) carries a weight. A group earns
-its full weight when at least one included item of that group is a Full portion, half the
-weight for a Partial portion, and nothing when it is missing. Extras (chutney, papad,
-fruit, sweets, unclassified foods) are listed but carry no weight.
+    S = w1*P1 + w2*P2 + w3*P3 + w4*P4        (each P is 0-100, weights sum to 1)
 
-Change GROUP_WEIGHTS, PORTIONS, GRADES or MENU_GROUPS below to change the rubric.
-The score checks what is on the plate; it is not a nutrient or food-safety measure.
+P1 Food Diversity  - how many different food items are on the plate (every item counts, extras too)
+P2 Protein Sources - dal, egg, soya, paneer, rajma, chickpea, fish, chicken ... visible
+P3 Vegetables      - vegetable dishes visible, and how many different ones
+P4 Extra Items     - visible items beyond the core menu (fruit, sweet, chutney, papad, other)
+
+P1 counts every different item on the plate; P2 and P3 judge only whether the protein /
+vegetable categories are present, and P4 judges only extras. P4 never lowers the score just because no extra is served: it is
+"not applicable" unless the day's menu schedules an extra.
+
+This measures the variety and composition of the food VISIBLE in the photo. It does not estimate
+portion, weight, calories or protein adequacy, and it does not check food safety.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from prompts import MENU
+from ahp import compute_weights
+from prompts import MENU  # noqa: F401  (keeps menu labels and groups in sync with prompts.py)
 
-GROUP_WEIGHTS: dict[str, int] = {"Staple": 30, "Pulse": 25, "Vegetable": 20, "Protein": 25}
 EXTRA_GROUP = "Extra"
-GROUPS: tuple[str, ...] = (*GROUP_WEIGHTS, EXTRA_GROUP)
+CORE_GROUPS: tuple[str, ...] = ("Staple", "Pulse", "Vegetable", "Protein")
+GROUPS: tuple[str, ...] = (*CORE_GROUPS, EXTRA_GROUP)
+PROTEIN_SOURCE_GROUPS: tuple[str, ...] = ("Pulse", "Protein")
 
-PORTIONS: dict[str, float] = {"Full": 1.0, "Partial": 0.5}
-DEFAULT_PORTION = "Full"
-
-# (minimum score, grade) checked from the top.
+# Scoring rules (change here).
+DISH_TARGET = 4          # distinct food items on the plate that earn P1 = 100
+PRESENCE_POINTS = 70     # P2 / P3: points for at least one item of the category
+VARIETY_POINTS = 30      # P2 / P3: extra points for two or more different items
+# (minimum score, grade), checked from the top.
 GRADES: tuple[tuple[int, str], ...] = ((85, "Good"), (60, "Needs improvement"), (0, "Poor"))
+
+PARAMETER_NAMES: dict[str, str] = {
+    "P1": "Food Diversity",
+    "P2": "Protein Sources",
+    "P3": "Vegetables",
+    "P4": "Extra Items",
+}
 
 # Food group of every item in the closed 19-item menu (keys are the English labels).
 MENU_GROUPS: dict[str, str] = {
@@ -79,35 +95,74 @@ def build_review_rows(detections: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if label in seen:
             continue
         seen.add(label)
-        rows.append(
-            {
-                "Include": True,
-                "Food Item": label,
-                "Group": classify_label(label),
-                "Portion": DEFAULT_PORTION,
-            }
-        )
+        rows.append({"Include": True, "Food Item": label, "Group": classify_label(label)})
     return rows
 
 
-def compute_score(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    """Score reviewed rows (keys: Include, Food Item, Group, Portion)."""
-    breakdown: list[dict[str, Any]] = []
+def _names(rows: list[dict[str, Any]]) -> str:
+    return ", ".join(str(r["Food Item"]) for r in rows)
+
+
+def _presence_and_variety(count: int) -> float:
+    """0 when absent; PRESENCE_POINTS when one item; full 100 when two or more different items."""
+    if count <= 0:
+        return 0.0
+    return float(PRESENCE_POINTS + (VARIETY_POINTS if count >= 2 else 0))
+
+
+def compute_plate_score(rows: list[dict[str, Any]], extra_scheduled: bool = False) -> dict[str, Any]:
+    """Score reviewed rows (keys: Include, Food Item, Group).
+
+    extra_scheduled: True when the day's menu includes an extra item (fruit, sweet, ...).
+    When no extra is scheduled and none is seen, P4 is not applicable and the remaining
+    weights are scaled up to sum to 1, so the plate is not penalised.
+    """
+    included = [r for r in rows if r.get("Include")]
+    protein = [r for r in included if r.get("Group") in PROTEIN_SOURCE_GROUPS]
+    veg = [r for r in included if r.get("Group") == "Vegetable"]
+    extras = [r for r in included if r.get("Group") == EXTRA_GROUP]
+
+    dishes = {r["Food Item"] for r in included}
+    p1 = 100.0 * min(1.0, len(dishes) / DISH_TARGET)
+    p2 = _presence_and_variety(len({r["Food Item"] for r in protein}))
+    p3 = _presence_and_variety(len({r["Food Item"] for r in veg}))
+    if extras:
+        p4: float | None = 100.0
+        p4_found = _names(extras)
+    elif extra_scheduled:
+        p4, p4_found = 0.0, "Scheduled extra not seen"
+    else:
+        p4, p4_found = None, "No extra scheduled (not penalised)"
+
+    ahp = compute_weights()
+    base = ahp["weights"]
+    applicable = {"P1": p1, "P2": p2, "P3": p3, **({"P4": p4} if p4 is not None else {})}
+    weight_sum = sum(base[c] for c in applicable)
+
+    found = {
+        "P1": f"{len(dishes)} different items" + (f": {_names(included)}" if included else ""),
+        "P2": _names(protein) or "None seen",
+        "P3": _names(veg) or "None seen",
+        "P4": p4_found,
+    }
+    params: list[dict[str, Any]] = []
     total = 0.0
-    for group, weight in GROUP_WEIGHTS.items():
-        items = [r for r in rows if r.get("Include") and r.get("Group") == group]
-        factor = max((PORTIONS.get(str(r.get("Portion")), 0.0) for r in items), default=0.0)
-        points = weight * factor
-        total += points
-        breakdown.append(
-            {
-                "group": group,
-                "weight": weight,
-                "found": ", ".join(str(r["Food Item"]) for r in items) or "Not found",
-                "portion": "Full" if factor == 1.0 else "Partial" if factor > 0 else "Missing",
-                "points": points,
-            }
+    for code in ("P1", "P2", "P3", "P4"):
+        score = {"P1": p1, "P2": p2, "P3": p3, "P4": p4}[code]
+        if score is None:
+            params.append(
+                {"code": code, "name": PARAMETER_NAMES[code], "found": found[code], "weight": None,
+                 "score": None, "weighted": None, "applicable": False}
+            )
+            continue
+        weight = base[code] / weight_sum
+        weighted = weight * score
+        total += weighted
+        params.append(
+            {"code": code, "name": PARAMETER_NAMES[code], "found": found[code], "weight": weight,
+             "score": round(score, 1), "weighted": round(weighted, 1), "applicable": True}
         )
     total = round(total, 1)
     grade = next(name for cutoff, name in GRADES if total >= cutoff)
-    return {"total": total, "grade": grade, "breakdown": breakdown}
+    return {"total": total, "grade": grade, "params": params, "ahp": ahp,
+            "renormalised": p4 is None}
