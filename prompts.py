@@ -38,7 +38,7 @@ MENU: list[dict[str, str]] = [
         "cue": "Pourable yellow or orange lentil soup/gravy in a bowl or pooled on the plate, distinct from thick khichdi.",
     },
     {
-        "en": "Boiled Egg (Whole)",
+        "en": "Egg (Whole)",
         "bn": "ডিম",
         "cue": "Whole or halved plain peeled white boiled egg with no curry gravy coating it.",
     },
