@@ -39,7 +39,7 @@ MENU: list[dict[str, str]] = [
     },
     {
         "en": "Boiled Egg (Whole)",
-        "bn": "গোটা সেদ্ধ ডিম",
+        "bn": "ডিম",
         "cue": "Whole or halved plain peeled white boiled egg with no curry gravy coating it.",
     },
     {
