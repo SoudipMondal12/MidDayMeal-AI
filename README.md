@@ -213,10 +213,3 @@ Wait a while and try again, or add a Groq key as backup.
 | `tests/` | Automated tests |
 
 </details>
-
-## 🚧 Known limits
-
-- Prototype: not yet run or tested after adding SAM 3 and the photo checks.
-- Accuracy on real school photos has not been measured.
-- `tests/test_scoring.py` still targets an older scoring function and is expected to fail.
-- SAM 3 has Meta's own licence. Review it before any official rollout.
