@@ -1,0 +1,5 @@
+# Optional: dish masks from SAM 3. Install on top of requirements.txt.
+# Needs about 3.4 GB of disk for the weights and an HF_TOKEN with access to facebook/sam3.
+torch==2.16.0
+torchvision==0.29.2
+transformers==5.27.1
